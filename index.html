@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>我的演唱會票根</title>
+<link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon.svg" />
+  <link rel="apple-touch-icon" href="icon.png" />
+  <meta name="theme-color" content="#020617" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="演唱會票根" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useMemo } = React;
+
+    const API_URL = "https://script.google.com/macros/s/AKfycbwmAPuLOK9d662CGlF9fdr5zoaTFqGGJpbN6oNrF2yTxswzEbVjr86aKkc_TLrL-LTa/exec";
+    const CACHE_KEY = "concert_tickets_cache_v1";
+    const CURRENCIES = ["TWD", "JPY", "KRW", "USD", "HKD"];
+    const THEME_COLORS = ["#6366f1", "#ec4899", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6", "#14b8a6"];
+
+    const toInputDate = (val) => {
+      if (!val) return "";
+      const s = String(val).trim();
+      const m = s.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+      if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+      const d = new Date(s);
+      if (!isNaN(d.getTime())) {
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      }
+      return "";
+    };
+
+    const formatDate = (val) => {
+      const iso = toInputDate(val);
+      return iso ? iso.replace(/-/g, ".") : (val || "未填日期");
+    };
+
+    const formatPrice = (price, currency) => {
+      if (price === "" || price === null || price === undefined) return "—";
+      const num = Number(price);
+      return `${currency || "TWD"} ${isNaN(num) ? price : num.toLocaleString()}`;
+    };
+
+    const emptyForm = () => ({
+      date: toInputDate(new Date().toISOString()),
+      artist: "",
+      tourName: "",
+      venue: "",
+      price: "",
+      currency: "TWD",
+      seat: "",
+      notes: "",
+      themeColor: "#6366f1"
+    });
+
+    function TicketCard({ ticket, busyId, onNextImage, onEdit, onDelete, onPreview }) {
+      const accent = ticket.themeColor || "#6366f1";
+      const isBusy = busyId === ticket.id;
+
+      let candidateInfo = "";
+      try {
+        const list = typeof ticket.candidatesJson === "string"
+          ? JSON.parse(ticket.candidatesJson || "[]")
+          : (ticket.candidatesJson || []);
+        if (Array.isArray(list) && list.length > 0) {
+          candidateInfo = ` (${(Number(ticket.candidateIndex) || 0) + 1}/${list.length})`;
+        }
+      } catch {}
+
+      return (
+        <div
+          className="relative rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden shadow-lg"
+          style={{ boxShadow: `0 8px 24px -12px ${accent}55` }}
+        >
+          <div className="h-1.5 w-full" style={{ backgroundColor: accent }} />
+
+          <div className="p-4 flex gap-4">
+            <div
+              onClick={() => ticket.imageUrl && onPreview(ticket)}
+              className="w-24 h-32 shrink-0 rounded-xl overflow-hidden bg-slate-800 border border-slate-700/60 cursor-pointer group"
+            >
+              {ticket.imageUrl ? (
+                <img
+                  src={ticket.imageUrl}
+                  alt={ticket.artist}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center text-xs text-slate-500">無海報</div>
+              )}
+            </div>
+
+            <div className="flex-1 min-w-0 flex flex-col justify-between">
+              <div>
+                <div className="text-xs font-mono tracking-wider text-slate-400">{formatDate(ticket.date)}</div>
+                <h2 className="text-lg font-bold text-white truncate mt-0.5">{ticket.artist || "未命名藝人"}</h2>
+                <p className="text-sm text-slate-300 line-clamp-2 leading-snug mt-0.5">{ticket.tourName || "Live Concert"}</p>
+              </div>
+              <div className="text-xs text-slate-400 mt-2 space-y-0.5">
+                <div className="truncate">📍 {ticket.venue || "未填場館"}</div>
+                {ticket.notes && <div className="truncate text-slate-500">📝 {ticket.notes}</div>}
+              </div>
+            </div>
+          </div>
+
+          <div className="relative flex items-center">
+            <div className="w-4 h-7 bg-slate-950 rounded-r-full -ml-2 border-r border-slate-800" />
+            <div className="flex-1 border-t-2 border-dashed border-slate-800 mx-1" />
+            <div className="w-4 h-7 bg-slate-950 rounded-l-full -mr-2 border-l border-slate-800" />
+          </div>
+
+          <div className="px-4 py-3 bg-slate-900/80 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-wider text-slate-500">SEAT / PRICE</div>
+              <div className="text-xs text-slate-200 font-medium truncate">
+                {ticket.seat || "未填座位"} · <span className="text-emerald-400">{formatPrice(ticket.price, ticket.currency)}</span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => onNextImage(ticket.id)}
+                disabled={isBusy}
+                className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs text-sky-300"
+              >
+                {isBusy ? "..." : `換圖${candidateInfo}`}
+              </button>
+              <button
+                onClick={() => onEdit(ticket)}
+                disabled={isBusy}
+                className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs text-slate-200"
+              >
+                編輯
+              </button>
+              <button
+                onClick={() => onDelete(ticket)}
+                disabled={isBusy}
+                className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/80 disabled:opacity-50 text-xs text-rose-400"
+              >
+                刪
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function TicketModal({ editingTicket, saving, onClose, onSubmit }) {
+      const [form, setForm] = useState(() =>
+        editingTicket
+          ? {
+              date: toInputDate(editingTicket.date),
+              artist: editingTicket.artist || "",
+              tourName: editingTicket.tourName || "",
+              venue: editingTicket.venue || "",
+              price: editingTicket.price ?? "",
+              currency: editingTicket.currency || "TWD",
+              seat: editingTicket.seat || "",
+              notes: editingTicket.notes || "",
+              themeColor: editingTicket.themeColor || "#6366f1"
+            }
+          : emptyForm()
+      );
+
+      const updateField = (k, v) => setForm((prev) => ({ ...prev, [k]: v }));
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!form.artist.trim()) return alert("請填寫藝人名稱");
+        onSubmit({
+          ...form,
+          price: form.price === "" ? "" : Number(form.price)
+        });
+      };
+
+      const inputCls = "w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-500";
+
+      return (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form
+            onSubmit={handleSubmit}
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold">{editingTicket ? "編輯票根" : "新增演唱會票根"}</h2>
+              <button type="button" onClick={onClose} className="text-slate-400 hover:text-white text-sm px-2 py-1">✕</button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">日期 *</label>
+                <input type="date" required value={form.date} onChange={(e) => updateField("date", e.target.value)} className={inputCls} />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">藝人 / 團體 *</label>
+                <input type="text" required placeholder="例如 IVE, YOASOBI" value={form.artist} onChange={(e) => updateField("artist", e.target.value)} className={inputCls} />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">巡演 / 演唱會名稱</label>
+              <input type="text" placeholder="留白也可，填寫搜圖更精準" value={form.tourName} onChange={(e) => updateField("tourName", e.target.value)} className={inputCls} />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">場館</label>
+              <input type="text" placeholder="例如 台北小巨蛋、福岡巨蛋" value={form.venue} onChange={(e) => updateField("venue", e.target.value)} className={inputCls} />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">幣別</label>
+                <select value={form.currency} onChange={(e) => updateField("currency", e.target.value)} className={inputCls}>
+                  {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div className="col-span-2">
+                <label className="block text-xs text-slate-400 mb-1">票價</label>
+                <input type="number" inputMode="numeric" placeholder="3800" value={form.price} onChange={(e) => updateField("price", e.target.value)} className={inputCls} />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">座位</label>
+              <input type="text" placeholder="例如 特A區 5排12號" value={form.seat} onChange={(e) => updateField("seat", e.target.value)} className={inputCls} />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">票根主題色</label>
+              <div className="flex items-center gap-2">
+                {THEME_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => updateField("themeColor", c)}
+                    className={`w-7 h-7 rounded-full transition ${form.themeColor === c ? "ring-2 ring-white ring-offset-2 ring-offset-slate-900 scale-110" : "opacity-75 hover:opacity-100"}`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">備註 / 心得</label>
+              <textarea rows="2" placeholder="同行朋友、安可曲目、戰利品..." value={form.notes} onChange={(e) => updateField("notes", e.target.value)} className={inputCls} />
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button type="button" onClick={onClose} disabled={saving} className="flex-1 py-2.5 rounded-xl bg-slate-800 text-sm text-slate-300">
+                取消
+              </button>
+              <button type="submit" disabled={saving} className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white">
+                {saving ? (editingTicket ? "更新中..." : "儲存並搜圖中...") : (editingTicket ? "儲存變更" : "新增票根")}
+              </button>
+            </div>
+          </form>
+        </div>
+      );
+    }
+
+    function App() {
+      const [tickets, setTickets] = useState(() => {
+        try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "[]"); } catch { return []; }
+      });
+      const [loading, setLoading] = useState(false);
+      const [busyId, setBusyId] = useState(null);
+      const [saving, setSaving] = useState(false);
+      const [search, setSearch] = useState("");
+      const [yearFilter, setYearFilter] = useState("ALL");
+      const [modalOpen, setModalOpen] = useState(false);
+      const [editingTicket, setEditingTicket] = useState(null);
+      const [previewTicket, setPreviewTicket] = useState(null);
+      const [toast, setToast] = useState("");
+
+      const showToast = (msg) => {
+        setToast(msg);
+        setTimeout(() => setToast(""), 3000);
+      };
+
+      const saveCache = (list) => {
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch {}
+      };
+
+      const fetchTickets = async () => {
+        setLoading(true);
+        try {
+          const res = await fetch(API_URL);
+          const json = await res.json();
+          const list = Array.isArray(json) ? json : (json.data || json.tickets || []);
+          list.sort((a, b) => toInputDate(b.date).localeCompare(toInputDate(a.date)));
+          setTickets(list);
+          saveCache(list);
+        } catch (err) {
+          showToast("同步失敗：" + err.message);
+        } finally {
+          setLoading(false);
+        }
+      };
+
+      const postAction = async (payload) => {
+        const res = await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload)
+        });
+        return res.json();
+      };
+
+      const handleSubmitForm = async (formData) => {
+        setSaving(true);
+        try {
+          if (editingTicket) {
+            await postAction({ action: "update", id: editingTicket.id, data: formData });
+            if (formData.themeColor !== editingTicket.themeColor) {
+              await postAction({ action: "updateColor", id: editingTicket.id, themeColor: formData.themeColor, color: formData.themeColor });
+            }
+            showToast("已更新票根");
+          } else {
+            await postAction({ action: "add", data: formData });
+            showToast("已新增票根並抓取海報");
+          }
+          setModalOpen(false);
+          setEditingTicket(null);
+          await fetchTickets();
+        } catch (err) {
+          showToast("儲存失敗：" + err.message);
+        } finally {
+          setSaving(false);
+        }
+      };
+
+      const handleNextImage = async (id) => {
+        setBusyId(id);
+        try {
+          await postAction({ action: "nextImage", id });
+          showToast("已切換海報");
+          await fetchTickets();
+        } catch (err) {
+          showToast("換圖失敗：" + err.message);
+        } finally {
+          setBusyId(null);
+        }
+      };
+
+      const handleDelete = async (ticket) => {
+        if (!confirm(`確定要刪除「${ticket.artist} - ${ticket.tourName}」嗎？`)) return;
+        setBusyId(ticket.id);
+        try {
+          await postAction({ action: "delete", id: ticket.id });
+          const next = tickets.filter((t) => t.id !== ticket.id);
+          setTickets(next);
+          saveCache(next);
+          showToast("已刪除票根");
+        } catch (err) {
+          showToast("刪除失敗：" + err.message);
+        } finally {
+          setBusyId(null);
+        }
+      };
+
+      useEffect(() => { fetchTickets(); }, []);
+
+      const years = useMemo(() => {
+        const set = new Set(tickets.map((t) => toInputDate(t.date).slice(0, 4)).filter(Boolean));
+        return Array.from(set).sort((a, b) => b.localeCompare(a));
+      }, [tickets]);
+
+      const filteredTickets = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        return tickets.filter((t) => {
+          if (yearFilter !== "ALL" && toInputDate(t.date).slice(0, 4) !== yearFilter) return false;
+          if (!q) return true;
+          return [t.artist, t.tourName, t.venue, t.seat, t.notes].some((f) => String(f || "").toLowerCase().includes(q));
+        });
+      }, [tickets, search, yearFilter]);
+
+      const spendSummary = useMemo(() => {
+        const totals = {};
+        filteredTickets.forEach((t) => {
+          const val = Number(t.price);
+          if (!isNaN(val) && val > 0) {
+            const cur = t.currency || "TWD";
+            totals[cur] = (totals[cur] || 0) + val;
+          }
+        });
+        return Object.entries(totals);
+      }, [filteredTickets]);
+
+      return (
+        <div className="max-w-md mx-auto min-h-screen pb-20">
+          <header className="sticky top-0 z-10 bg-slate-950/90 backdrop-blur border-b border-slate-800/80 px-4 py-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h1 className="text-lg font-bold tracking-tight">🎟️ 演唱會票根</h1>
+                <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2">
+                  <span>{filteredTickets.length} 場</span>
+                  {spendSummary.map(([cur, amt]) => (
+                    <span key={cur} className="text-emerald-400 font-medium">{cur} {amt.toLocaleString()}</span>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={fetchTickets}
+                  disabled={loading}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 disabled:opacity-50"
+                >
+                  {loading ? "同步中" : "↻"}
+                </button>
+                <button
+                  onClick={() => { setEditingTicket(null); setModalOpen(true); }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+                >
+                  ＋ 新增
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="搜尋藝人、巡演、場館、備註..."
+                className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
+              />
+              <select
+                value={yearFilter}
+                onChange={(e) => setYearFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200 focus:outline-none"
+              >
+                <option value="ALL">全部年份</option>
+                {years.map((y) => <option key={y} value={y}>{y}</option>)}
+              </select>
+            </div>
+          </header>
+
+          <main className="p-4 space-y-4">
+            {loading && tickets.length === 0 ? (
+              <div className="text-center py-16 text-slate-500 text-sm">正在載入你的票根...</div>
+            ) : filteredTickets.length === 0 ? (
+              <div className="text-center py-16 text-slate-500 text-sm">
+                {tickets.length === 0 ? "點右上角「＋ 新增」建立第一張票根" : "沒有符合條件的票根"}
+              </div>
+            ) : (
+              filteredTickets.map((t) => (
+                <TicketCard
+                  key={t.id}
+                  ticket={t}
+                  busyId={busyId}
+                  onNextImage={handleNextImage}
+                  onEdit={(item) => { setEditingTicket(item); setModalOpen(true); }}
+                  onDelete={handleDelete}
+                  onPreview={setPreviewTicket}
+                />
+              ))
+            )}
+          </main>
+
+          {modalOpen && (
+            <TicketModal
+              editingTicket={editingTicket}
+              saving={saving}
+              onClose={() => { setModalOpen(false); setEditingTicket(null); }}
+              onSubmit={handleSubmitForm}
+            />
+          )}
+
+          {previewTicket && (
+            <div onClick={() => setPreviewTicket(null)} className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-6">
+              <img src={previewTicket.imageUrl} alt={previewTicket.artist} referrerPolicy="no-referrer" className="max-h-[82vh] max-w-full rounded-xl shadow-2xl" />
+            </div>
+          )}
+
+          {toast && (
+            <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-800 border border-slate-700 text-xs text-white shadow-xl">
+              {toast}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
