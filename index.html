@@ -22,7 +22,7 @@
   <script type="text/babel">
     const { useState, useEffect, useMemo, useRef } = React;
 
-    const API_URL = "https://script.google.com/macros/s/AKfycbwmAPuLOK9d662CGlF9fdr5zoaTFqGGJpbN6oNrF2yTxswzEbVjr86aKkc_TLrL-LTa/exec";
+    const CONFIG_KEY = "concert_tickets_config_v1";
     const CACHE_KEY = "concert_tickets_cache_v2";
 
     const COUNTRIES = [
@@ -130,6 +130,48 @@
       }
     ];
 
+    const normalizeApiUrl = (raw) => String(raw || "").trim().split(/[?#]/)[0];
+
+    const loadConfig = () => {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(CONFIG_KEY) || "null");
+        if (parsed && typeof parsed.apiUrl === "string" && parsed.apiUrl.trim()) {
+          return {
+            apiUrl: normalizeApiUrl(parsed.apiUrl),
+            passcode: String(parsed.passcode || "")
+          };
+        }
+      } catch {}
+      return { apiUrl: "", passcode: "" };
+    };
+
+    const callBackend = async (cfg, payload) => {
+      const url = normalizeApiUrl(cfg?.apiUrl);
+      if (!url) {
+        const err = new Error("尚未設定後端網址");
+        err.code = "NO_CONFIG";
+        throw err;
+      }
+      let res;
+      try {
+        res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ ...payload, passcode: String(cfg?.passcode || "").trim() })
+        });
+      } catch {
+        throw new Error("無法連線到後端，請確認網址結尾為 /exec 且部署權限已設為「所有人」");
+      }
+      const text = await res.text();
+      let json;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        throw new Error("後端回傳格式錯誤，請確認網址是否為 /exec 且部署權限為「所有人」");
+      }
+      return json;
+    };
+
     const matchVenueConfig = (venueName) => {
       const q = String(venueName || "").trim().toLowerCase();
       if (!q) return null;
@@ -180,6 +222,162 @@
       if (num.trim()) parts.push(/^\d+$/.test(num.trim()) ? `${num.trim()}${numUnit}` : num.trim());
       return parts.join(" ");
     };
+
+    function ConnectionModal({ initialConfig, isRequired, authError, onSave, onDisconnect, onClose }) {
+      const [apiUrl, setApiUrl] = useState(initialConfig?.apiUrl || "");
+      const [passcode, setPasscode] = useState(initialConfig?.passcode || "");
+      const [showPasscode, setShowPasscode] = useState(false);
+      const [testing, setTesting] = useState(false);
+      const [errorMsg, setErrorMsg] = useState(authError || "");
+
+      useEffect(() => {
+        if (authError) setErrorMsg(authError);
+      }, [authError]);
+
+      const handleSubmit = async (e) => {
+        e.preventDefault();
+        const cleanUrl = normalizeApiUrl(apiUrl);
+        const cleanCode = passcode.trim();
+
+        if (!cleanUrl) {
+          setErrorMsg("請貼上 Apps Script 網頁應用程式網址（結尾為 /exec）");
+          return;
+        }
+        if (!/^https:\/\//i.test(cleanUrl)) {
+          setErrorMsg("網址必須以 https:// 開頭");
+          return;
+        }
+        if (/\/dev$/i.test(cleanUrl)) {
+          setErrorMsg("請填入「部署 → 網頁應用程式」產生的 /exec 網址，不能使用 /dev 測試網址");
+          return;
+        }
+
+        setTesting(true);
+        setErrorMsg("");
+        try {
+          const res = await callBackend({ apiUrl: cleanUrl, passcode: cleanCode }, { action: "ping" });
+          if (res && res.ok === true) {
+            onSave({ apiUrl: cleanUrl, passcode: cleanCode });
+          } else {
+            setErrorMsg(res?.error || "連線驗證失敗，請檢查網址與通行碼");
+          }
+        } catch (err) {
+          setErrorMsg(err.message || "連線失敗，請稍後再試");
+        } finally {
+          setTesting(false);
+        }
+      };
+
+      const inputCls = "w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-sky-500";
+
+      const card = (
+        <form
+          onSubmit={handleSubmit}
+          className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4 shadow-2xl"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-lg font-bold text-white">
+                {isRequired ? "🎟️ 連接你的票根資料庫" : "⚙️ 連線設定"}
+              </h2>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                輸入你自己的 Apps Script 網址與通行碼，資料僅存於你這台裝置的瀏覽器內。
+              </p>
+            </div>
+            {!isRequired && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-slate-400 hover:text-white text-sm px-2 py-1"
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Apps Script 網址（結尾為 /exec）*</label>
+              <input
+                type="url"
+                required
+                placeholder="https://script.google.com/macros/s/.../exec"
+                value={apiUrl}
+                onChange={(e) => setApiUrl(e.target.value)}
+                autoComplete="off"
+                className={inputCls}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">通行碼（APP_PASSCODE，未設定可留空）</label>
+              <div className="relative">
+                <input
+                  type={showPasscode ? "text" : "password"}
+                  placeholder="輸入你的專屬通行碼"
+                  value={passcode}
+                  onChange={(e) => setPasscode(e.target.value)}
+                  autoComplete="off"
+                  className={`${inputCls} pr-14`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPasscode((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-sky-400 hover:text-sky-300 px-1.5 py-1"
+                >
+                  {showPasscode ? "隱藏" : "顯示"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 leading-relaxed">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="space-y-2 pt-1">
+            <button
+              type="submit"
+              disabled={testing}
+              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white transition"
+            >
+              {testing ? "正在測試連線..." : "測試並儲存連線"}
+            </button>
+
+            {!isRequired && (
+              <button
+                type="button"
+                onClick={onDisconnect}
+                disabled={testing}
+                className="w-full py-2 rounded-xl bg-slate-800 hover:bg-rose-950/70 border border-slate-700 hover:border-rose-500/40 text-xs text-rose-400 transition"
+              >
+                中斷連線／清除本機設定
+              </button>
+            )}
+          </div>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            換手機或電腦開啟本網頁時，只要填入同一組網址與通行碼即可同步你的 Google 試算表與海報圖庫。
+          </p>
+        </form>
+      );
+
+      if (isRequired) {
+        return (
+          <div className="min-h-screen flex items-center justify-center p-5 bg-slate-950">
+            {card}
+          </div>
+        );
+      }
+
+      return (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          {card}
+        </div>
+      );
+    }
 
     function SeatSelectField({ label, value, options, displaySuffix = "", placeholder, onChange }) {
       const hasPreset = options && options.length > 0;
@@ -236,7 +434,7 @@
       );
     }
 
-function TicketCard({ ticket, busyId, onNextImage, onEdit, onDelete, onPreview }) {
+    function TicketCard({ ticket, busyId, onNextImage, onEdit, onDelete, onPreview }) {
       const accent = /^#[0-9a-fA-F]{6}$/.test(ticket.themeColor || "") ? ticket.themeColor : "#6366f1";
       const isBusy = busyId === ticket.id;
       const flag = getCountryFlag(ticket.country);
@@ -413,7 +611,7 @@ function TicketCard({ ticket, busyId, onNextImage, onEdit, onDelete, onPreview }
       );
     }
 
-const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
+    const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
       new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error("讀取圖片失敗"));
@@ -526,9 +724,9 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
           if (seq !== reqSeqRef.current) return;
           setConcertOptions(list);
           setSearchHint(list.length > 0 ? `找到 ${list.length} 場，點擊可直接帶入：` : "當日未搜到明確場次，可直接手動填寫");
-        } catch {
+        } catch (err) {
           if (seq !== reqSeqRef.current) return;
-          setSearchHint("查詢失敗，可直接手動填寫");
+          setSearchHint(err?.message ? `查詢失敗：${err.message}` : "查詢失敗，可直接手動填寫");
         } finally {
           if (seq === reqSeqRef.current) setSearchingConcerts(false);
         }
@@ -785,7 +983,9 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
     }
 
     function App() {
+      const [config, setConfig] = useState(() => loadConfig());
       const [tickets, setTickets] = useState(() => {
+        if (!loadConfig().apiUrl) return [];
         try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "[]"); } catch { return []; }
       });
       const [loading, setLoading] = useState(false);
@@ -795,6 +995,8 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
       const [yearFilter, setYearFilter] = useState("ALL");
       const [countryFilter, setCountryFilter] = useState("ALL");
       const [modalOpen, setModalOpen] = useState(false);
+      const [settingsOpen, setSettingsOpen] = useState(false);
+      const [authError, setAuthError] = useState("");
       const [editingTicket, setEditingTicket] = useState(null);
       const [previewTicket, setPreviewTicket] = useState(null);
       const [toast, setToast] = useState("");
@@ -808,33 +1010,78 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
         try { localStorage.setItem(CACHE_KEY, JSON.stringify(list)); } catch {}
       };
 
-      const fetchTickets = async () => {
+      const postAction = async (payload, overrideConfig) => {
+        const targetCfg = overrideConfig || config;
+        const json = await callBackend(targetCfg, payload);
+        if (json && json.code === "UNAUTHORIZED") {
+          setAuthError(json.error || "通行碼錯誤，請重新確認連線設定");
+          setSettingsOpen(true);
+          const err = new Error(json.error || "通行碼錯誤");
+          err.code = "UNAUTHORIZED";
+          throw err;
+        }
+        return json;
+      };
+
+      const fetchTickets = async (overrideConfig) => {
+        const targetCfg = overrideConfig || config;
+        if (!targetCfg.apiUrl) return;
         setLoading(true);
         try {
-          const res = await fetch(API_URL);
-          const json = await res.json();
+          const json = await postAction({ action: "list" }, targetCfg);
+          if (json && json.ok === false) {
+            throw new Error(json.error || "讀取資料失敗");
+          }
           const list = Array.isArray(json) ? json : (json.data || json.tickets || []);
           list.sort((a, b) => toInputDate(b.date).localeCompare(toInputDate(a.date)));
           setTickets(list);
           saveCache(list);
         } catch (err) {
-          showToast("同步失敗：" + err.message);
+          if (err.code !== "UNAUTHORIZED") {
+            showToast("同步失敗：" + err.message);
+          }
         } finally {
           setLoading(false);
         }
       };
 
-      const postAction = async (payload) => {
-        const res = await fetch(API_URL, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(payload)
-        });
-        return res.json();
+      const handleSaveConfig = async (nextConfig) => {
+        const urlChanged = nextConfig.apiUrl !== config.apiUrl;
+        try { localStorage.setItem(CONFIG_KEY, JSON.stringify(nextConfig)); } catch {}
+        if (urlChanged) {
+          try { localStorage.removeItem(CACHE_KEY); } catch {}
+          setTickets([]);
+          setYearFilter("ALL");
+          setCountryFilter("ALL");
+          setSearch("");
+        }
+        setConfig(nextConfig);
+        setAuthError("");
+        setSettingsOpen(false);
+        showToast("連線設定已儲存");
+        await fetchTickets(nextConfig);
+      };
+
+      const handleDisconnect = () => {
+        if (!confirm("確定要清除這台裝置上的連線網址、通行碼與本機快取嗎？（不會刪除 Google 試算表內的票根）")) return;
+        try {
+          localStorage.removeItem(CONFIG_KEY);
+          localStorage.removeItem(CACHE_KEY);
+        } catch {}
+        setConfig({ apiUrl: "", passcode: "" });
+        setTickets([]);
+        setYearFilter("ALL");
+        setCountryFilter("ALL");
+        setSearch("");
+        setAuthError("");
+        setSettingsOpen(false);
       };
 
       const handleSearchConcerts = async (date, country) => {
         const res = await postAction({ action: "searchConcerts", date, country });
+        if (res && res.ok === false) {
+          throw new Error(res.error || "查詢失敗");
+        }
         return Array.isArray(res?.concerts) ? res.concerts : [];
       };
 
@@ -842,9 +1089,11 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
         setSaving(true);
         try {
           if (editingTicket) {
-            await postAction({ action: "update", id: editingTicket.id, data: formData });
+            const updRes = await postAction({ action: "update", id: editingTicket.id, data: formData });
+            if (updRes && updRes.ok === false) throw new Error(updRes.error || "更新失敗");
             if (formData.themeColor !== editingTicket.themeColor) {
-              await postAction({ action: "updateColor", id: editingTicket.id, themeColor: formData.themeColor, color: formData.themeColor });
+              const colorRes = await postAction({ action: "updateColor", id: editingTicket.id, themeColor: formData.themeColor, color: formData.themeColor });
+              if (colorRes && colorRes.ok === false) throw new Error(colorRes.error || "更新色調失敗");
             }
             if (coverData) {
               showToast("正在上傳封面照...");
@@ -886,7 +1135,9 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
           setEditingTicket(null);
           await fetchTickets();
         } catch (err) {
-          showToast("儲存失敗：" + err.message);
+          if (err.code !== "UNAUTHORIZED") {
+            showToast("儲存失敗：" + err.message);
+          }
         } finally {
           setSaving(false);
         }
@@ -895,11 +1146,14 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
       const handleNextImage = async (id) => {
         setBusyId(id);
         try {
-          await postAction({ action: "nextImage", id });
+          const res = await postAction({ action: "nextImage", id });
+          if (res && res.ok === false) throw new Error(res.error || "無其他可用候選圖");
           showToast("已切換海報");
           await fetchTickets();
         } catch (err) {
-          showToast("換圖失敗：" + err.message);
+          if (err.code !== "UNAUTHORIZED") {
+            showToast("換圖失敗：" + err.message);
+          }
         } finally {
           setBusyId(null);
         }
@@ -909,19 +1163,26 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
         if (!confirm(`確定要刪除「${ticket.artist} - ${ticket.tourName}」嗎？`)) return;
         setBusyId(ticket.id);
         try {
-          await postAction({ action: "delete", id: ticket.id });
+          const res = await postAction({ action: "delete", id: ticket.id });
+          if (res && res.ok === false) throw new Error(res.error || "刪除失敗");
           const next = tickets.filter((t) => t.id !== ticket.id);
           setTickets(next);
           saveCache(next);
           showToast("已刪除票根");
         } catch (err) {
-          showToast("刪除失敗：" + err.message);
+          if (err.code !== "UNAUTHORIZED") {
+            showToast("刪除失敗：" + err.message);
+          }
         } finally {
           setBusyId(null);
         }
       };
 
-      useEffect(() => { fetchTickets(); }, []);
+      useEffect(() => {
+        if (config.apiUrl) {
+          fetchTickets(config);
+        }
+      }, []);
 
       const years = useMemo(() => {
         const set = new Set(tickets.map((t) => toInputDate(t.date).slice(0, 4)).filter(Boolean));
@@ -955,11 +1216,31 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
         return Object.entries(totals);
       }, [filteredTickets]);
 
+      if (!config.apiUrl) {
+        return (
+          <>
+            <ConnectionModal
+              initialConfig={config}
+              isRequired={true}
+              authError={authError}
+              onSave={handleSaveConfig}
+              onDisconnect={handleDisconnect}
+              onClose={() => {}}
+            />
+            {toast && (
+              <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-800 border border-slate-700 text-xs text-white shadow-xl">
+                {toast}
+              </div>
+            )}
+          </>
+        );
+      }
+
       return (
         <div className="max-w-md mx-auto min-h-screen pb-20">
           <header className="sticky top-0 z-10 bg-slate-950/90 backdrop-blur border-b border-slate-800/80 px-4 py-3 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
                 <h1 className="text-lg font-bold tracking-tight">🎟️ 演唱會票根</h1>
                 <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-2">
                   <span>{filteredTickets.length} 場</span>
@@ -968,13 +1249,21 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
                   ))}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
-                  onClick={fetchTickets}
+                  onClick={() => fetchTickets()}
                   disabled={loading}
+                  title="重新同步"
                   className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 disabled:opacity-50"
                 >
                   {loading ? "同步中" : "↻"}
+                </button>
+                <button
+                  onClick={() => { setAuthError(""); setSettingsOpen(true); }}
+                  title="連線設定"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300"
+                >
+                  ⚙️
                 </button>
                 <button
                   onClick={() => { setEditingTicket(null); setModalOpen(true); }}
@@ -1043,6 +1332,17 @@ const compressImageFile = (file, maxSize = 1200, quality = 0.82) =>
               onClose={() => { setModalOpen(false); setEditingTicket(null); }}
               onSubmit={handleSubmitForm}
               onSearchConcerts={handleSearchConcerts}
+            />
+          )}
+
+          {settingsOpen && (
+            <ConnectionModal
+              initialConfig={config}
+              isRequired={false}
+              authError={authError}
+              onSave={handleSaveConfig}
+              onDisconnect={handleDisconnect}
+              onClose={() => { setAuthError(""); setSettingsOpen(false); }}
             />
           )}
 
