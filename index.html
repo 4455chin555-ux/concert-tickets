@@ -1,6 +1,12 @@
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
+<meta property="og:title" content="演唱會票根｜專屬票根收藏夾" />
+  <meta property="og:description" content="收藏你的每一場演唱會海報、座位資訊與看團回憶。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://ticket-box-amber.vercel.app/" />
+  <meta property="og:image" content="https://ticket-box-amber.vercel.app/icon.png" />
+  <meta name="twitter:card" content="summary" />
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>我的演唱會票根</title>
@@ -245,7 +251,7 @@
     };
 
 function LoginScreen({ initialError, onLoginSuccess }) {
-      const [mode, setMode] = useState("login"); // "login" | "register"
+      const [mode, setMode] = useState("login"); // "login" | "register" | "forgot"
       const [username, setUsername] = useState("");
       const [password, setPassword] = useState("");
       const [showPwd, setShowPwd] = useState(false);
@@ -259,7 +265,16 @@ function LoginScreen({ initialError, onLoginSuccess }) {
       const [regConfirmPwd, setRegConfirmPwd] = useState("");
       const [regInviteCode, setRegInviteCode] = useState("");
       const [otpCode, setOtpCode] = useState("");
-      const [cooldown, setCooldown] = useState(0);
+      const [regCooldown, setRegCooldown] = useState(0);
+
+      // 忘記帳號 / 密碼狀態
+      const [forgotStep, setForgotStep] = useState(1); // 1: 填 Email, 2: 驗證碼 + 新密碼
+      const [forgotEmail, setForgotEmail] = useState("");
+      const [forgotOtp, setForgotOtp] = useState("");
+      const [forgotNewPwd, setForgotNewPwd] = useState("");
+      const [forgotConfirmPwd, setForgotConfirmPwd] = useState("");
+      const [forgotShowPwd, setForgotShowPwd] = useState(false);
+      const [forgotCooldown, setForgotCooldown] = useState(0);
 
       const [submitting, setSubmitting] = useState(false);
       const [errorMsg, setErrorMsg] = useState(initialError || "");
@@ -270,18 +285,20 @@ function LoginScreen({ initialError, onLoginSuccess }) {
       }, [initialError]);
 
       useEffect(() => {
-        if (cooldown <= 0) return;
-        const timer = setTimeout(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+        if (regCooldown <= 0 && forgotCooldown <= 0) return;
+        const timer = setTimeout(() => {
+          setRegCooldown((c) => Math.max(0, c - 1));
+          setForgotCooldown((c) => Math.max(0, c - 1));
+        }, 1000);
         return () => clearTimeout(timer);
-      }, [cooldown]);
+      }, [regCooldown, forgotCooldown]);
 
       const switchMode = (nextMode) => {
         setMode(nextMode);
         setErrorMsg("");
         setInfoMsg("");
-        if (nextMode === "register") {
-          setRegStep(1);
-        }
+        if (nextMode === "register") setRegStep(1);
+        if (nextMode === "forgot") setForgotStep(1);
       };
 
       const handleLoginSubmit = async (e) => {
@@ -345,7 +362,7 @@ function LoginScreen({ initialError, onLoginSuccess }) {
           if (res && res.ok === true) {
             setRegStep(2);
             setOtpCode("");
-            setCooldown(Number(res.cooldown) || 60);
+            setRegCooldown(Number(res.cooldown) || 60);
             setInfoMsg(`驗證碼已寄至 ${res.email || em}（10 分鐘內有效），沒收到請檢查垃圾郵件匣。`);
           } else {
             setErrorMsg(res?.error || "驗證信寄送失敗");
@@ -394,6 +411,80 @@ function LoginScreen({ initialError, onLoginSuccess }) {
         }
       };
 
+      const sendResetOtpRequest = async () => {
+        const em = forgotEmail.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(em)) {
+          setErrorMsg("請輸入有效的 Email 信箱");
+          return;
+        }
+        setSubmitting(true);
+        setErrorMsg("");
+        setInfoMsg("");
+        try {
+          const res = await callBackend({
+            action: "requestPasswordResetOtp",
+            email: em
+          });
+          if (res && res.ok === true) {
+            setForgotStep(2);
+            setForgotOtp("");
+            setForgotCooldown(Number(res.cooldown) || 60);
+            setInfoMsg(`若 ${res.email || em} 已註冊且啟用中，系統已寄出你的帳號名稱與 6 位數驗證碼（10 分鐘內有效），沒收到請檢查垃圾郵件匣。`);
+          } else {
+            setErrorMsg(res?.error || "寄送失敗，請稍後再試");
+          }
+        } catch (err) {
+          setErrorMsg(err.message || "寄送失敗，請稍後再試");
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
+      const handleForgotStep1 = async (e) => {
+        e.preventDefault();
+        await sendResetOtpRequest();
+      };
+
+      const handleConfirmReset = async (e) => {
+        e.preventDefault();
+        const code = forgotOtp.trim();
+        if (!/^\d{6}$/.test(code)) {
+          setErrorMsg("請輸入完整的 6 位數驗證碼");
+          return;
+        }
+        if (forgotNewPwd.length < 6) {
+          setErrorMsg("新密碼長度至少需要 6 碼");
+          return;
+        }
+        if (forgotNewPwd !== forgotConfirmPwd) {
+          setErrorMsg("兩次輸入的新密碼不一致");
+          return;
+        }
+        setSubmitting(true);
+        setErrorMsg("");
+        try {
+          const res = await callBackend({
+            action: "confirmPasswordReset",
+            email: forgotEmail.trim().toLowerCase(),
+            code,
+            newPassword: forgotNewPwd
+          });
+          if (res && res.ok === true && res.token && res.user) {
+            onLoginSuccess({
+              token: res.token,
+              username: res.user.username,
+              displayName: res.user.displayName || res.user.username
+            });
+          } else {
+            setErrorMsg(res?.error || "重設失敗，請確認驗證碼是否正確");
+          }
+        } catch (err) {
+          setErrorMsg(err.message || "重設失敗，請稍後再試");
+        } finally {
+          setSubmitting(false);
+        }
+      };
+
       const inputCls = "w-full px-3 py-2.5 rounded-xl bg-slate-800 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-sky-500";
 
       return (
@@ -404,7 +495,9 @@ function LoginScreen({ initialError, onLoginSuccess }) {
               <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                 {mode === "login"
                   ? "輸入帳號與密碼，登入後即可管理你自己的票根收藏。"
-                  : "自行設定帳號密碼並透過 Email 收取 6 位數驗證碼完成註冊。"}
+                  : mode === "register"
+                    ? "自行設定帳號密碼並透過 Email 收取 6 位數驗證碼完成註冊。"
+                    : "輸入註冊信箱，系統會同時寄送你的帳號提醒與密碼重設驗證碼。"}
               </p>
             </div>
 
@@ -414,27 +507,39 @@ function LoginScreen({ initialError, onLoginSuccess }) {
               </div>
             )}
 
-            {/* 登入 / 註冊切換標籤 */}
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
-              <button
-                type="button"
-                onClick={() => switchMode("login")}
-                className={`py-2 rounded-lg text-xs font-semibold transition ${
-                  mode === "login" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                登入
-              </button>
-              <button
-                type="button"
-                onClick={() => switchMode("register")}
-                className={`py-2 rounded-lg text-xs font-semibold transition ${
-                  mode === "register" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                註冊新帳號
-              </button>
-            </div>
+            {mode !== "forgot" ? (
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => switchMode("login")}
+                  className={`py-2 rounded-lg text-xs font-semibold transition ${
+                    mode === "login" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  登入
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode("register")}
+                  className={`py-2 rounded-lg text-xs font-semibold transition ${
+                    mode === "register" ? "bg-indigo-600 text-white" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  註冊新帳號
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-800">
+                <span className="text-xs font-semibold text-white">找回帳號／重設密碼</span>
+                <button
+                  type="button"
+                  onClick={() => switchMode("login")}
+                  className="text-xs text-sky-400 hover:text-sky-300"
+                >
+                  ← 返回登入
+                </button>
+              </div>
+            )}
 
             {mode === "login" ? (
               <form onSubmit={handleLoginSubmit} className="space-y-3">
@@ -454,7 +559,16 @@ function LoginScreen({ initialError, onLoginSuccess }) {
                 </div>
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">密碼</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-400">密碼</label>
+                    <button
+                      type="button"
+                      onClick={() => switchMode("forgot")}
+                      className="text-[11px] text-sky-400 hover:text-sky-300 hover:underline"
+                    >
+                      忘記帳號或密碼？
+                    </button>
+                  </div>
                   <div className="relative">
                     <input
                       type={showPwd ? "text" : "password"}
@@ -489,82 +603,169 @@ function LoginScreen({ initialError, onLoginSuccess }) {
                   {submitting ? "登入中..." : "登入"}
                 </button>
               </form>
-            ) : regStep === 1 ? (
-              <form onSubmit={handleRegisterStep1} className="space-y-2.5">
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">設定帳號 *</label>
-                  <input
-                    type="text"
-                    required
-                    autoCapitalize="none"
-                    autoCorrect="off"
-                    autoComplete="username"
-                    placeholder="2～32 碼英文小寫、數字或 . _ -"
-                    value={regUsername}
-                    onChange={(e) => setRegUsername(e.target.value)}
-                    className={inputCls}
-                  />
-                </div>
+            ) : mode === "register" ? (
+              regStep === 1 ? (
+                <form onSubmit={handleRegisterStep1} className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">設定帳號 *</label>
+                    <input
+                      type="text"
+                      required
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      autoComplete="username"
+                      placeholder="2～32 碼英文小寫、數字或 . _ -"
+                      value={regUsername}
+                      onChange={(e) => setRegUsername(e.target.value)}
+                      className={inputCls}
+                    />
+                  </div>
 
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">顯示暱稱（可留空）</label>
-                  <input
-                    type="text"
-                    placeholder="App 內顯示的名字，留空同帳號"
-                    value={regDisplayName}
-                    onChange={(e) => setRegDisplayName(e.target.value)}
-                    className={inputCls}
-                  />
-                </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">顯示暱稱（可留空）</label>
+                    <input
+                      type="text"
+                      placeholder="App 內顯示的名字，留空同帳號"
+                      value={regDisplayName}
+                      onChange={(e) => setRegDisplayName(e.target.value)}
+                      className={inputCls}
+                    />
+                  </div>
 
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">接收驗證信的 Gmail / Email *</label>
+                    <input
+                      type="email"
+                      required
+                      autoComplete="email"
+                      placeholder="example@gmail.com"
+                      value={regEmail}
+                      onChange={(e) => setRegEmail(e.target.value)}
+                      className={inputCls}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">設定密碼 *</label>
+                      <input
+                        type="password"
+                        required
+                        autoComplete="new-password"
+                        placeholder="至少 6 碼"
+                        value={regPassword}
+                        onChange={(e) => setRegPassword(e.target.value)}
+                        className={inputCls}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-slate-400 mb-1">確認密碼 *</label>
+                      <input
+                        type="password"
+                        required
+                        autoComplete="new-password"
+                        placeholder="再輸入一次"
+                        value={regConfirmPwd}
+                        onChange={(e) => setRegConfirmPwd(e.target.value)}
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">註冊邀請碼（管理員有設定才需填寫）</label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      placeholder="未設定可留空"
+                      value={regInviteCode}
+                      onChange={(e) => setRegInviteCode(e.target.value)}
+                      className={inputCls}
+                    />
+                  </div>
+
+                  {errorMsg && (
+                    <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 leading-relaxed">
+                      {errorMsg}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submitting || !isApiConfigured}
+                    className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white transition"
+                  >
+                    {submitting ? "寄送驗證信中..." : "寄送 6 位數驗證碼"}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleVerifyOtp} className="space-y-3">
+                  {infoMsg && (
+                    <div className="p-2.5 rounded-xl bg-sky-950/70 border border-sky-500/40 text-xs text-sky-200 leading-relaxed">
+                      {infoMsg}
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">6 位數驗證碼</label>
+                    <input
+                      type="text"
+                      required
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      placeholder="000000"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      className={`${inputCls} text-center font-mono text-xl tracking-[0.4em]`}
+                    />
+                  </div>
+
+                  {errorMsg && (
+                    <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 leading-relaxed">
+                      {errorMsg}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white transition"
+                  >
+                    {submitting ? "驗證中..." : "完成註冊並登入"}
+                  </button>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => { setRegStep(1); setErrorMsg(""); setInfoMsg(""); }}
+                      className="text-xs text-slate-400 hover:text-slate-200"
+                    >
+                      ← 返回修改資料
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting || regCooldown > 0}
+                      onClick={sendOtpRequest}
+                      className="text-xs text-sky-400 hover:text-sky-300 disabled:text-slate-500"
+                    >
+                      {regCooldown > 0 ? `${regCooldown} 秒後可重寄` : "重新寄送驗證碼"}
+                    </button>
+                  </div>
+                </form>
+              )
+            ) : forgotStep === 1 ? (
+              <form onSubmit={handleForgotStep1} className="space-y-3">
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">接收驗證信的 Gmail / Email *</label>
+                  <label className="block text-xs text-slate-400 mb-1">註冊時填寫的 Gmail / Email *</label>
                   <input
                     type="email"
                     required
                     autoComplete="email"
                     placeholder="example@gmail.com"
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    className={inputCls}
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">設定密碼 *</label>
-                    <input
-                      type="password"
-                      required
-                      autoComplete="new-password"
-                      placeholder="至少 6 碼"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      className={inputCls}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-400 mb-1">確認密碼 *</label>
-                    <input
-                      type="password"
-                      required
-                      autoComplete="new-password"
-                      placeholder="再輸入一次"
-                      value={regConfirmPwd}
-                      onChange={(e) => setRegConfirmPwd(e.target.value)}
-                      className={inputCls}
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">註冊邀請碼（管理員有設定才需填寫）</label>
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    placeholder="未設定可留空"
-                    value={regInviteCode}
-                    onChange={(e) => setRegInviteCode(e.target.value)}
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
                     className={inputCls}
                   />
                 </div>
@@ -580,11 +781,15 @@ function LoginScreen({ initialError, onLoginSuccess }) {
                   disabled={submitting || !isApiConfigured}
                   className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white transition"
                 >
-                  {submitting ? "寄送驗證信中..." : "寄送 6 位數驗證碼"}
+                  {submitting ? "寄送中..." : "寄送帳號提醒與驗證碼"}
                 </button>
+
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  若是管理員手動建立且未綁定信箱的帳號，請聯繫管理員補上 Email 或直接重設密碼。
+                </p>
               </form>
             ) : (
-              <form onSubmit={handleVerifyOtp} className="space-y-3">
+              <form onSubmit={handleConfirmReset} className="space-y-3">
                 {infoMsg && (
                   <div className="p-2.5 rounded-xl bg-sky-950/70 border border-sky-500/40 text-xs text-sky-200 leading-relaxed">
                     {infoMsg}
@@ -592,7 +797,7 @@ function LoginScreen({ initialError, onLoginSuccess }) {
                 )}
 
                 <div>
-                  <label className="block text-xs text-slate-400 mb-1">6 位數驗證碼</label>
+                  <label className="block text-xs text-slate-400 mb-1">信件中的 6 位數驗證碼</label>
                   <input
                     type="text"
                     required
@@ -600,10 +805,46 @@ function LoginScreen({ initialError, onLoginSuccess }) {
                     autoComplete="one-time-code"
                     maxLength={6}
                     placeholder="000000"
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    value={forgotOtp}
+                    onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
                     className={`${inputCls} text-center font-mono text-xl tracking-[0.4em]`}
                   />
+                </div>
+
+                <div className="space-y-2">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">設定新密碼（至少 6 碼）</label>
+                    <div className="relative">
+                      <input
+                        type={forgotShowPwd ? "text" : "password"}
+                        required
+                        autoComplete="new-password"
+                        placeholder="輸入新密碼"
+                        value={forgotNewPwd}
+                        onChange={(e) => setForgotNewPwd(e.target.value)}
+                        className={`${inputCls} pr-14`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setForgotShowPwd((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-sky-400 hover:text-sky-300 px-1.5 py-1"
+                      >
+                        {forgotShowPwd ? "隱藏" : "顯示"}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">確認新密碼</label>
+                    <input
+                      type={forgotShowPwd ? "text" : "password"}
+                      required
+                      autoComplete="new-password"
+                      placeholder="再輸入一次新密碼"
+                      value={forgotConfirmPwd}
+                      onChange={(e) => setForgotConfirmPwd(e.target.value)}
+                      className={inputCls}
+                    />
+                  </div>
                 </div>
 
                 {errorMsg && (
@@ -617,32 +858,36 @@ function LoginScreen({ initialError, onLoginSuccess }) {
                   disabled={submitting}
                   className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white transition"
                 >
-                  {submitting ? "驗證中..." : "完成註冊並登入"}
+                  {submitting ? "重設中..." : "重設密碼並登入"}
                 </button>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={() => { setRegStep(1); setErrorMsg(""); setInfoMsg(""); }}
+                    onClick={() => { setForgotStep(1); setErrorMsg(""); setInfoMsg(""); }}
                     className="text-xs text-slate-400 hover:text-slate-200"
                   >
-                    ← 返回修改資料
+                    ← 更換信箱
                   </button>
                   <button
                     type="button"
-                    disabled={submitting || cooldown > 0}
-                    onClick={sendOtpRequest}
+                    disabled={submitting || forgotCooldown > 0}
+                    onClick={sendResetOtpRequest}
                     className="text-xs text-sky-400 hover:text-sky-300 disabled:text-slate-500"
                   >
-                    {cooldown > 0 ? `${cooldown} 秒後可重寄` : "重新寄送驗證碼"}
+                    {forgotCooldown > 0 ? `${forgotCooldown} 秒後可重寄` : "重新寄送驗證信"}
                   </button>
                 </div>
+
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  只忘記帳號、仍記得密碼的話，看完信件中的帳號後直接點上方「← 返回登入」即可。
+                </p>
               </form>
             )}
 
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              登入狀態會保存在這台裝置 30 天；註冊時請勿使用其他重要網站或銀行的常用密碼。
+              登入狀態會保存在這台裝置 30 天；註冊或重設密碼時請勿使用其他重要網站的常用密碼。
             </p>
           </div>
         </div>
